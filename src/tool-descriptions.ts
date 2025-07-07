@@ -198,21 +198,73 @@ export const toolDescriptions = {
     - Show each active todo as a horizontal bar
     - Start each bar from "now" (current date) and extend until the todo's target completion date
     - Maximum duration: 2 weeks (14 days)
-    - If a todo's target date is more than 2 weeks away, cut off the bar at 2 weeks and add a label indicating the actual due date
-    - Each bar should span the full length from start to target date (or 2-week cutoff)
-    - Include clear labels on the left side showing contact names and brief task descriptions for easy reading
-    - Use color coding or visual indicators to show urgency (overdue, due soon, normal)
-    - Display dates in MM/DD format for readability
-    - DO NOT stack weeks on top of each other - create a running day-by-day chart that flows horizontally
-    - Each todo should have its own section/row to avoid visual clutter and overlap
-    - The timeline should show a continuous progression of days from left to right`,
+    - Use todo contact name as the row label
+    - Color code by priority (overdue = red, due soon = orange, normal = blue)
+    - Include todo text as hover text or annotation
+    - Show current date as a vertical reference line
     
-    contact_id: `Filter by specific contact ID to show todos for a particular contact`,
+    Only create timeline charts when specifically requested by the user.`,
     
-    include_completed: `Include completed todos in results (default: false) - set to true to see finished tasks`,
+    contact_id: `Filter by specific contact ID`,
     
-    days_ahead: `Show todos due within X days from now (e.g., days_ahead: 7 for todos due in the next week)`,
+    include_completed: `Include completed todos (default: false)`,
     
-    days_old: `Show todos created more than X days ago (useful for finding old/stale todos)`
+    days_ahead: `Show todos due within X days`,
+    
+    days_old: `Show todos created more than X days ago`,
+    
+    all: `Show all todos that are not completed, regardless of deadline (overrides other date filters)`
+  },
+
+  create_or_get_tag: {
+    description: `Create a new tag in the system or get an existing tag by name. Tags are used to categorize and filter contacts.`,
+    
+    name: `Tag name to create or retrieve`,
+    
+    color: `Optional color for the tag (hex code or color name)`
+  },
+
+  list_all_tags: {
+    description: `List all available tags in the CRM system`,
+    
+    random_string: `Dummy parameter for no-parameter tools`
+  },
+
+  add_tag_to_contact: {
+    description: `Add a tag to a specific contact. If the tag doesn't exist, it will be created automatically.`,
+    
+    contact_id: `Contact ID to add tag to`,
+    
+    tag_name: `Tag name to add (will create if it doesn't exist)`,
+    
+    tag_color: `Optional color for new tags`
+  },
+
+  remove_tag_from_contact: {
+    description: `Remove a tag from a specific contact`,
+    
+    contact_id: `Contact ID to remove tag from`,
+    
+    tag_name: `Tag name to remove`
+  },
+
+  get_contact_tags: {
+    description: `Get all tags assigned to a specific contact`,
+    
+    contact_id: `Contact ID to get tags for`
+  },
+
+  search_contacts_by_tags: {
+    description: `Search for contacts that have specific tags. You can search for contacts with ANY of the specified tags or ALL of them.`,
+    
+    tag_names: `Array of tag names to search for`,
+    
+    match_all: `If true, contacts must have ALL tags. If false, contacts with ANY tag will be returned (default: false)`
+  },
+
+  delete_tag: {
+    description: `Delete a tag from the system and remove it from all contacts`,
+    
+    tag_name: `Tag name to delete`
   }
 }; 

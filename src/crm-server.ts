@@ -69,6 +69,19 @@ interface ContactTodo {
   updated_at: string;
 }
 
+interface Tag {
+  id: number;
+  name: string;
+  color: string | null;
+  created_at: string;
+}
+
+interface ContactTag {
+  contact_id: number;
+  tag_id: number;
+  created_at: string;
+}
+
 // CRM database class
 class CRMDatabase {
   private db: any;
@@ -209,8 +222,45 @@ class CRMDatabase {
         return;
       }
 
-      console.error("✅ CRM database initialized with contacts, contact_entries, and contact_todos tables");
-      resolve();
+      // Create tags and contact_tags tables
+      this.createTagsTables(resolve, reject);
+    });
+  }
+
+  private createTagsTables(resolve: () => void, reject: (error: any) => void): void {
+    // Create tags table
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        color TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )
+    `, (err: any) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+
+      // Create contact_tags junction table
+      this.db.run(`
+        CREATE TABLE IF NOT EXISTS contact_tags (
+          contact_id INTEGER NOT NULL,
+          tag_id INTEGER NOT NULL,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (contact_id, tag_id),
+          FOREIGN KEY (contact_id) REFERENCES contacts (id) ON DELETE CASCADE,
+          FOREIGN KEY (tag_id) REFERENCES tags (id) ON DELETE CASCADE
+        )
+      `, (err: any) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+
+        console.error("✅ CRM database initialized with contacts, contact_entries, contact_todos, tags, and contact_tags tables");
+        resolve();
+      });
     });
   }
 
@@ -889,6 +939,154 @@ class CRMDatabase {
     }
   }
 
+  // Tag management methods
+  async createTag(name: string, color?: string): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.db.run(
+        "INSERT INTO tags (name, color) VALUES (?, ?)",
+        [name, color || null],
+        function(err: any) {
+          if (err) {
+            reject(err);
+          } else {
+            // @ts-ignore
+            resolve(this.lastID);
+          }
+        }
+      );
+    });
+  }
+
+  async getAllTags(): Promise<Tag[]> {
+    return new Promise((resolve, reject) => {
+      this.db.all(
+        "SELECT * FROM tags ORDER BY name ASC",
+        (err: any, rows: Tag[]) => {
+          if (err) {
+            reject(err);
+          } else {
+            resolve(rows || []);
+          }
+        }
+      );
+    });
+  }
+
+  async addTagToContact(contactId: number, tagId: number): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      this.db.run(
+        "INSERT OR IGNORE INTO contact_tags (contact_id, tag_id) VALUES (?, ?)",
+        [contactId, tagId],
+        function(err: any) {
+          if (err) {
+            reject(err);
+          } else {
+            // @ts-ignore
+            resolve(this.changes > 0);
+          }
+        }
+      );
+    });
+  }
+
+  async removeTagFromContact(contactId: number, tagId: number): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      this.db.run(
+        "DELETE FROM contact_tags WHERE contact_id = ? AND tag_id = ?",
+        [contactId, tagId],
+        function(err: any) {
+          if (err) {
+            reject(err);
+          } else {
+            // @ts-ignore
+            resolve(this.changes > 0);
+          }
+        }
+      );
+    });
+  }
+
+  async getContactTags(contactId: number): Promise<Tag[]> {
+    return new Promise((resolve, reject) => {
+      this.db.all(`
+        SELECT t.* FROM tags t
+        JOIN contact_tags ct ON t.id = ct.tag_id
+        WHERE ct.contact_id = ?
+        ORDER BY t.name ASC
+      `, [contactId], (err: any, rows: Tag[]) => {
+        if (err) {
+          reject(err);
+        } else {
+          resolve(rows || []);
+        }
+      });
+    });
+  }
+
+  async searchContactsByTags(tagNames: string[]): Promise<Contact[]> {
+    return new Promise((resolve, reject) => {
+      const placeholders = tagNames.map(() => '?').join(',');
+      const query = `
+        SELECT DISTINCT c.* FROM contacts c
+        JOIN contact_tags ct ON c.id = ct.contact_id
+        JOIN tags t ON ct.tag_id = t.id
+        WHERE c.is_archived = 0 AND t.name IN (${placeholders})
+        ORDER BY c.name ASC
+      `;
+      
+      this.db.all(query, tagNames, (err: any, rows: Contact[]) => {
+        if (err) {
+          reject(err);
+        } else {
+          resolve(rows || []);
+        }
+      });
+    });
+  }
+
+  async searchContactsByAnyTag(tagNames: string[]): Promise<Array<Contact & { matching_tags: string[] }>> {
+    return new Promise((resolve, reject) => {
+      const placeholders = tagNames.map(() => '?').join(',');
+      const query = `
+        SELECT c.*, GROUP_CONCAT(t.name) as matching_tags FROM contacts c
+        JOIN contact_tags ct ON c.id = ct.contact_id
+        JOIN tags t ON ct.tag_id = t.id
+        WHERE c.is_archived = 0 AND t.name IN (${placeholders})
+        GROUP BY c.id
+        ORDER BY c.name ASC
+      `;
+      
+      this.db.all(query, tagNames, (err: any, rows: any[]) => {
+        if (err) {
+          reject(err);
+        } else {
+          const results = rows.map(row => ({
+            ...row,
+            matching_tags: row.matching_tags ? row.matching_tags.split(',') : []
+          }));
+          resolve(results || []);
+        }
+      });
+    });
+  }
+
+  async deleteTag(tagId: number): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      this.db.run(
+        "DELETE FROM tags WHERE id = ?",
+        [tagId],
+        function(err: any) {
+          if (err) {
+            reject(err);
+          } else {
+            // @ts-ignore
+            resolve(this.changes > 0);
+          }
+        }
+      );
+    });
+  }
+
   async close(): Promise<void> {
     return new Promise((resolve, reject) => {
       this.db.close((err: any) => {
@@ -992,15 +1190,17 @@ server.tool(
         };
       }
 
-      const contactsList = contacts.map(contact => 
-        `• ID: ${contact.id} | ${contact.name} | ${contact.organization || 'No org'} | ${contact.job_title || 'No title'}`
-      ).join('\n');
+      const contactsList = await Promise.all(contacts.map(async contact => {
+        const tags = await database.getContactTags(contact.id);
+        const tagsList = tags.length > 0 ? ` | Tags: ${tags.map(t => t.name).join(', ')}` : '';
+        return `• ID: ${contact.id} | ${contact.name} | ${contact.organization || 'No org'} | ${contact.job_title || 'No title'}${tagsList}`;
+      }));
 
       return {
         content: [
           {
             type: "text",
-            text: `📋 Found ${contacts.length} contact(s):\n\n${contactsList}`
+            text: `📋 Found ${contacts.length} contact(s):\n\n${contactsList.join('\n')}`
           }
         ]
       };
@@ -1038,11 +1238,14 @@ server.tool(
         };
       }
 
+      const tags = await database.getContactTags(id);
+      const tagsText = tags.length > 0 ? `\n\n🏷️ Tags: ${tags.map(t => t.name).join(', ')}` : '\n\n🏷️ No tags assigned';
+
       return {
         content: [
           {
             type: "text",
-            text: `📄 Contact Details:\n\n${JSON.stringify(contact, null, 2)}`
+            text: `📄 Contact Details:\n\n${JSON.stringify(contact, null, 2)}${tagsText}`
           }
         ]
       };
@@ -1080,15 +1283,17 @@ server.tool(
         };
       }
 
-      const contactsList = contacts.map(contact => 
-        `• ID: ${contact.id} | ${contact.name} | ${contact.organization || 'No org'} | ${contact.job_title || 'No title'}`
-      ).join('\n');
+      const contactsList = await Promise.all(contacts.map(async contact => {
+        const tags = await database.getContactTags(contact.id);
+        const tagsList = tags.length > 0 ? ` | Tags: ${tags.map(t => t.name).join(', ')}` : '';
+        return `• ID: ${contact.id} | ${contact.name} | ${contact.organization || 'No org'} | ${contact.job_title || 'No title'}${tagsList}`;
+      }));
 
       return {
         content: [
           {
             type: "text",
-            text: `🔍 Found ${contacts.length} contact(s) matching "${query}":\n\n${contactsList}`
+            text: `🔍 Found ${contacts.length} contact(s) matching "${query}":\n\n${contactsList.join('\n')}`
           }
         ]
       };
@@ -1791,26 +1996,29 @@ server.tool(
     contact_id: z.number().optional().describe("Filter by specific contact ID"),
     include_completed: z.boolean().optional().describe("Include completed todos (default: false)"),
     days_ahead: z.number().optional().describe("Show todos due within X days"),
-    days_old: z.number().optional().describe("Show todos created more than X days ago")
+    days_old: z.number().optional().describe("Show todos created more than X days ago"),
+    all: z.boolean().optional().describe("Show all todos that are not completed, regardless of deadline (overrides other date filters)")
   },
-  async ({ contact_id, include_completed = false, days_ahead, days_old }) => {
+  async ({ contact_id, include_completed = false, days_ahead, days_old, all = false }) => {
     try {
       const filters: any = {
         contact_id,
-        include_completed
+        include_completed: all ? false : include_completed  // When 'all' is true, force include_completed to false
       };
 
-      // Calculate date filters
-      if (days_ahead) {
-        const futureDate = new Date();
-        futureDate.setDate(futureDate.getDate() + days_ahead);
-        filters.target_date_before = futureDate.toISOString();
-      }
+      // Calculate date filters (skip if 'all' is true)
+      if (!all) {
+        if (days_ahead) {
+          const futureDate = new Date();
+          futureDate.setDate(futureDate.getDate() + days_ahead);
+          filters.target_date_before = futureDate.toISOString();
+        }
 
-      if (days_old) {
-        const pastDate = new Date();
-        pastDate.setDate(pastDate.getDate() - days_old);
-        filters.created_before = pastDate.toISOString();
+        if (days_old) {
+          const pastDate = new Date();
+          pastDate.setDate(pastDate.getDate() - days_old);
+          filters.created_before = pastDate.toISOString();
+        }
       }
 
       const todos = await database.getTodos(filters);
@@ -1837,9 +2045,13 @@ server.tool(
 
       let filterDescription = '';
       if (contact_id) filterDescription += ` for contact ID ${contact_id}`;
-      if (days_ahead) filterDescription += ` due within ${days_ahead} days`;
-      if (days_old) filterDescription += ` created more than ${days_old} days ago`;
-      if (include_completed) filterDescription += ` (including completed)`;
+      if (all) {
+        filterDescription += ` (all non-completed)`;
+      } else {
+        if (days_ahead) filterDescription += ` due within ${days_ahead} days`;
+        if (days_old) filterDescription += ` created more than ${days_old} days ago`;
+        if (include_completed) filterDescription += ` (including completed)`;
+      }
 
       return {
         content: [
@@ -1893,6 +2105,429 @@ server.tool(
           {
             type: "text",
             text: `❌ Failed to export todos: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// TOOL 19: Create or Get Tag
+server.tool(
+  "create_or_get_tag",
+  {
+    name: z.string().describe("Tag name to create or retrieve"),
+    color: z.string().optional().describe("Optional color for the tag (hex code or color name)")
+  },
+  async ({ name, color }) => {
+    try {
+      // First check if tag already exists
+      const existingTags = await database.getAllTags();
+      const existingTag = existingTags.find(tag => tag.name.toLowerCase() === name.toLowerCase());
+      
+      if (existingTag) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `🏷️ Tag "${name}" already exists with ID ${existingTag.id}`
+            }
+          ]
+        };
+      }
+
+      // Create new tag
+      const tagId = await database.createTag(name, color);
+      
+      return {
+        content: [
+          {
+            type: "text",
+            text: `✅ Successfully created tag "${name}" with ID ${tagId}${color ? ` and color ${color}` : ''}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `❌ Failed to create tag: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// TOOL 20: List All Tags
+server.tool(
+  "list_all_tags",
+  {},
+  async () => {
+    try {
+      const tags = await database.getAllTags();
+      
+      if (tags.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "🏷️ No tags found in the database."
+            }
+          ]
+        };
+      }
+
+      const tagsList = tags.map(tag => 
+        `• ID: ${tag.id} | ${tag.name}${tag.color ? ` (${tag.color})` : ''}`
+      ).join('\n');
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `🏷️ Found ${tags.length} tag(s):\n\n${tagsList}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `❌ Failed to list tags: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// TOOL 21: Add Tag to Contact
+server.tool(
+  "add_tag_to_contact",
+  {
+    contact_id: z.number().describe("Contact ID to add tag to"),
+    tag_name: z.string().describe("Tag name to add (will create if it doesn't exist)"),
+    tag_color: z.string().optional().describe("Optional color for new tags")
+  },
+  async ({ contact_id, tag_name, tag_color }) => {
+    try {
+      // Check if contact exists
+      const contact = await database.getContactById(contact_id);
+      if (!contact) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `❌ Contact with ID ${contact_id} not found`
+            }
+          ]
+        };
+      }
+
+      // Check if tag exists, create if not
+      const existingTags = await database.getAllTags();
+      let tag = existingTags.find(t => t.name.toLowerCase() === tag_name.toLowerCase());
+      
+      if (!tag) {
+        const tagId = await database.createTag(tag_name, tag_color);
+        tag = { id: tagId, name: tag_name, color: tag_color || null, created_at: new Date().toISOString() };
+      }
+
+      // Add tag to contact
+      const added = await database.addTagToContact(contact_id, tag.id);
+      
+      if (!added) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `🏷️ Tag "${tag_name}" is already assigned to ${contact.name}`
+            }
+          ]
+        };
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `✅ Successfully added tag "${tag_name}" to ${contact.name} (Contact ID: ${contact_id})`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `❌ Failed to add tag to contact: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// TOOL 22: Remove Tag from Contact
+server.tool(
+  "remove_tag_from_contact",
+  {
+    contact_id: z.number().describe("Contact ID to remove tag from"),
+    tag_name: z.string().describe("Tag name to remove")
+  },
+  async ({ contact_id, tag_name }) => {
+    try {
+      // Check if contact exists
+      const contact = await database.getContactById(contact_id);
+      if (!contact) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `❌ Contact with ID ${contact_id} not found`
+            }
+          ]
+        };
+      }
+
+      // Find tag by name
+      const existingTags = await database.getAllTags();
+      const tag = existingTags.find(t => t.name.toLowerCase() === tag_name.toLowerCase());
+      
+      if (!tag) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `❌ Tag "${tag_name}" not found`
+            }
+          ]
+        };
+      }
+
+      // Remove tag from contact
+      const removed = await database.removeTagFromContact(contact_id, tag.id);
+      
+      if (!removed) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `🏷️ Tag "${tag_name}" was not assigned to ${contact.name}`
+            }
+          ]
+        };
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `✅ Successfully removed tag "${tag_name}" from ${contact.name} (Contact ID: ${contact_id})`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `❌ Failed to remove tag from contact: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// TOOL 23: Get Contact Tags
+server.tool(
+  "get_contact_tags",
+  {
+    contact_id: z.number().describe("Contact ID to get tags for")
+  },
+  async ({ contact_id }) => {
+    try {
+      // Check if contact exists
+      const contact = await database.getContactById(contact_id);
+      if (!contact) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `❌ Contact with ID ${contact_id} not found`
+            }
+          ]
+        };
+      }
+
+      const tags = await database.getContactTags(contact_id);
+      
+      if (tags.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `🏷️ ${contact.name} has no tags assigned`
+            }
+          ]
+        };
+      }
+
+      const tagsList = tags.map(tag => 
+        `• ${tag.name}${tag.color ? ` (${tag.color})` : ''}`
+      ).join('\n');
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `🏷️ Tags for ${contact.name} (${tags.length} found):\n\n${tagsList}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `❌ Failed to get contact tags: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// TOOL 24: Search Contacts by Tags
+server.tool(
+  "search_contacts_by_tags",
+  {
+    tag_names: z.array(z.string()).describe("Array of tag names to search for"),
+    match_all: z.boolean().optional().describe("If true, contacts must have ALL tags. If false, contacts with ANY tag will be returned (default: false)")
+  },
+  async ({ tag_names, match_all = false }) => {
+    try {
+      let contacts;
+      
+      if (match_all) {
+        // For match_all, we need to find contacts that have ALL the specified tags
+        // This is more complex, so we'll implement a basic version
+        contacts = await database.searchContactsByTags(tag_names);
+        
+        // Filter to only include contacts that have ALL the tags
+        if (tag_names.length > 1) {
+          const contactsWithAllTags = [];
+          for (const contact of contacts) {
+            const contactTags = await database.getContactTags(contact.id);
+            const contactTagNames = contactTags.map(t => t.name.toLowerCase());
+            const hasAllTags = tag_names.every(tagName => 
+              contactTagNames.includes(tagName.toLowerCase())
+            );
+            
+            if (hasAllTags) {
+              contactsWithAllTags.push(contact);
+            }
+          }
+          contacts = contactsWithAllTags;
+        }
+      } else {
+        // Return contacts with ANY of the specified tags
+        contacts = await database.searchContactsByTags(tag_names);
+      }
+      
+      if (contacts.length === 0) {
+        const matchType = match_all ? 'ALL' : 'ANY';
+        return {
+          content: [
+            {
+              type: "text",
+              text: `🔍 No contacts found with ${matchType} of the tags: ${tag_names.join(', ')}`
+            }
+          ]
+        };
+      }
+
+      const contactsList = contacts.map(contact => 
+        `• ID: ${contact.id} | ${contact.name} | ${contact.organization || 'No org'} | ${contact.job_title || 'No title'}`
+      ).join('\n');
+
+      const matchType = match_all ? 'ALL' : 'ANY';
+      return {
+        content: [
+          {
+            type: "text",
+            text: `🔍 Found ${contacts.length} contact(s) with ${matchType} of the tags [${tag_names.join(', ')}]:\n\n${contactsList}`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `❌ Failed to search contacts by tags: ${error instanceof Error ? error.message : String(error)}`
+          }
+        ]
+      };
+    }
+  }
+);
+
+// TOOL 25: Delete Tag
+server.tool(
+  "delete_tag",
+  {
+    tag_name: z.string().describe("Tag name to delete")
+  },
+  async ({ tag_name }) => {
+    try {
+      // Find tag by name
+      const existingTags = await database.getAllTags();
+      const tag = existingTags.find(t => t.name.toLowerCase() === tag_name.toLowerCase());
+      
+      if (!tag) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `❌ Tag "${tag_name}" not found`
+            }
+          ]
+        };
+      }
+
+      // Delete tag (will also remove all contact_tags associations due to CASCADE)
+      const deleted = await database.deleteTag(tag.id);
+      
+      if (!deleted) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `❌ Failed to delete tag "${tag_name}"`
+            }
+          ]
+        };
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `✅ Successfully deleted tag "${tag_name}" and removed it from all contacts`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `❌ Failed to delete tag: ${error instanceof Error ? error.message : String(error)}`
           }
         ]
       };
