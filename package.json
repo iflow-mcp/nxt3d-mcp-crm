@@ -1,11 +1,11 @@
 {
-  "name": "mcp-crm",
+  "name": "@iflow-mcp/nxt3d-mcp-crm",
   "version": "1.0.0",
   "description": "A simple MCP server for CRM functionality with TypeScript",
   "type": "module",
   "main": "./build/crm-server.js",
   "bin": {
-    "mcp-crm": "./build/crm-server.js"
+    "iflow-mcp-nxt3d-mcp-crm": "./build/crm-server.js"
   },
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
